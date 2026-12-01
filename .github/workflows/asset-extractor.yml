@@ -1,0 +1,62 @@
+name: Build Asset Extractor
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/asset-extractor.yml"
+      - "asset-extractor/**"
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/asset-extractor.yml"
+      - "asset-extractor/**"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run extractor unit tests
+        run: |
+          python -m pip install -r asset-extractor/requirements.txt
+          python -m unittest discover -v -s asset-extractor/tests
+          python asset-extractor/extract.py --help
+          python -c "import UnityPy, PIL, texture2ddecoder, etcpak"
+      - name: Build and test Docker image
+        run: |
+          docker build --platform linux/amd64 -f asset-extractor/Dockerfile -t kiemthe-asset-extractor:local .
+          docker run --rm --platform linux/amd64 kiemthe-asset-extractor:local --help
+          docker run --rm --platform linux/amd64 --entrypoint python kiemthe-asset-extractor:local -c 'import UnityPy, PIL, texture2ddecoder, etcpak'
+          mkdir -p dist
+          docker save kiemthe-asset-extractor:local | gzip -1 > dist/asset-extractor-docker-linux-amd64.tar.gz
+      - name: Build and smoke test ChatGPT offline installer
+        run: |
+          mkdir -p dist/offline/wheelhouse
+          python -m pip wheel -w dist/offline/wheelhouse -r asset-extractor/requirements.txt
+          cp asset-extractor/extract.py asset-extractor/requirements.txt asset-extractor/install-offline.sh dist/offline/
+          python -m venv dist/verify
+          dist/verify/bin/python -m pip install --no-index --only-binary=:all: --find-links dist/offline/wheelhouse -r dist/offline/requirements.txt
+          dist/verify/bin/python -c 'import UnityPy, PIL, texture2ddecoder, etcpak'
+          tar -czf dist/asset-extractor-offline-py313-linux-x86_64.tar.gz -C dist/offline .
+          sha256sum dist/*.tar.gz > dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-extractor-docker-amd64
+          path: dist/asset-extractor-docker-linux-amd64.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-extractor-offline-py313-linux-x86_64
+          path: |
+            dist/asset-extractor-offline-py313-linux-x86_64.tar.gz
+            dist/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
